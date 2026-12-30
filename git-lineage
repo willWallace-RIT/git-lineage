@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import subprocess
+from pathlib import Path
+
+
+def run(cmd, cwd=None, check=True):
+    res = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
+    if check and res.returncode != 0:
+        raise RuntimeError(f"Command failed ({' '.join(cmd)}):\n{res.stderr.strip()}")
+    return res.stdout.strip()
+
+
+def get_git_root():
+    return Path(run(["git", "rev-parse", "--show-toplevel"]))
+
+
+def load_fork_cache(git_dir: Path) -> dict:
+    cache_file = git_dir / "lineage-forks.json"
+    if cache_file.exists():
+        return json.loads(cache_file.read_text(encoding="utf-8"))
+    return {}
+
+
+def save_fork_cache(git_dir: Path, data: dict):
+    cache_file = git_dir / "lineage-forks.json"
+    cache_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def ensure_fork(repo_url: str, cache: dict, dry_run: bool) -> str:
+    if repo_url in cache:
+        return cache[repo_url]
+    if dry_run:
+        print(f"[dry-run] Would fork {repo_url} via `gh repo fork`")
+        return repo_url
+
+    try:
+        run(["gh", "--version"])
+        run(["gh", "repo", "fork", repo_url, "--clone=false"])
+        owner_repo = repo_url.rstrip("/").split("github.com/")[-1].removesuffix(".git")
+        user = run(["gh", "api", "user", "--jq", ".login"])
+        fork_url = f"https://github.com/{user}/{owner_repo.split('/')[-1]}"
+    except Exception:
+        fork_url = repo_url
+
+    cache[repo_url] = fork_url
+    return fork_url
+
+
+def insert_file_header_if_missing(file_path: Path, header_lines: list[str], dry_run: bool):
+    if not file_path.exists():
+        return
+    content = file_path.read_text(encoding="utf-8")
+    marker = header_lines[0]
+    if marker in content:
+        return
+    block = "\n".join(header_lines) + "\n\n"
+    if dry_run:
+        print(f"[dry-run] Prepend boilerplate lineage header to {file_path}")
+        return
+    file_path.write_text(block + content, encoding="utf-8")
+
+
+def append_block_ack(file_path: Path, ack_lines: list[str], dry_run: bool):
+    if not file_path.exists():
+        return
+    content = file_path.read_text(encoding="utf-8")
+    marker = ack_lines[0]
+    if marker in content:
+        return
+    addition = "\n" + "\n".join(ack_lines) + "\n"
+    if dry_run:
+        print(f"[dry-run] Append codeblock acknowledgment to {file_path}")
+        return
+    file_path.write_text(content + addition, encoding="utf-8")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Apply open-source boilerplate forks and codeblock attributions in Git.")
+    parser.add_argument("manifest", help="Path to attribution JSON file")
+    parser.add_argument("--dry-run", action="store_true", help="Preview actions without mutating files or Git")
+    parser.add_argument("--no-commit", action="store_true", help="Stage/edit files without creating a commit")
+    args = parser.parse_args()
+
+    root = get_git_root()
+    git_dir = Path(run(["git", "rev-parse", "--git-dir"], cwd=root))
+    if not git_dir.is_absolute():
+        git_dir = (root / git_dir).resolve()
+
+    manifest_path = Path(args.manifest)
+    if not manifest_path.is_absolute():
+        manifest_path = (Path.cwd() / manifest_path).resolve()
+
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entries = data.get("entries", [])
+    fork_cache = load_fork_cache(git_dir)
+
+    trailers = []
+    processed = []
+
+    for entry in entries:
+        repo_url = entry.get("repo_url", "unverified")
+        role = entry.get("role", "codeblock")
+        action = entry.get("action") or ("fork" if role == "boilerplate" else "ack")
+        ref = entry.get("ref") or "HEAD"
+        src_path = entry.get("path") or ""
+        target = entry.get("target_symbol_or_span") or ""
+        notes = entry.get("notes") or ""
+
+        fork_url = repo_url
+        if "fork" in action or role == "boilerplate":
+            fork_url = ensure_fork(repo_url, fork_cache, args.dry_run)
+
+        origin_ref = f"{repo_url}@{ref}" + (f"#{src_path}" if src_path else "")
+
+        local_target = None
+        if target.startswith("file:"):
+            candidate = root / target.removeprefix("file:")
+            if candidate.exists():
+                local_target = candidate
+
+        if role == "boilerplate":
+            if local_target:
+                insert_file_header_if_missing(
+                    local_target,
+                    [
+                        f"// [LINEAGE:BOILERPLATE] Origin: {origin_ref}",
+                        f"// Fork: {fork_url} | Note: {notes}",
+                    ],
+                    args.dry_run,
+                )
+            trailers.append(f"Boilerplate-Origin: {origin_ref}")
+            trailers.append(f"Boilerplate-Fork: {fork_url}")
+        else:
+            if local_target:
+                append_block_ack(
+                    local_target,
+                    [
+                        f"// [LINEAGE:CODEBLOCK] Source: {origin_ref} ({target})",
+                        f"// Note: {notes}",
+                    ],
+                    args.dry_run,
+                )
+            trailers.append(f"Codeblock-Source: {origin_ref} ({target})")
+
+        processed.append({
+            **entry,
+            "resolved_fork": fork_url,
+            "origin_trace": origin_ref,
+        })
+
+    if not args.dry_run:
+        save_fork_cache(git_dir, fork_cache)
+
+    if args.no_commit or args.dry_run:
+        print(json.dumps({"processed": processed, "trailers": trailers}, indent=2))
+        return
+
+    run(["git", "add", "-A"], cwd=root)
+    msg_parts = ["chore(lineage): record open-source boilerplate and codeblock attribution", ""]
+    msg_parts.extend(trailers)
+    run(["git", "commit", "-m", "\n".join(msg_parts)], cwd=root)
+
+    commit_hash = run(["git", "rev-parse", "HEAD"], cwd=root)
+    notes_payload = json.dumps({"lineage": processed}, indent=2)
+    run(["git", "notes", "--ref=lineage", "add", "-f", "-m", notes_payload, commit_hash], cwd=root)
+    print(f"Committed {commit_hash} with {len(processed)} lineage entries and git note ref 'lineage'.")
+
+
+if __name__ == "__main__":
+    main()

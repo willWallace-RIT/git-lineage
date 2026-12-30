@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "id": "base-1",
+      "repo_url": "https://github.com/example/starter-kit",
+      "ref": "main",
+      "path": "src/init.js",
+      "role": "boilerplate",
+      "action": "fork",
+      "target_symbol_or_span": "file:src/app.js",
+      "notes": "Jumping-off project structure"
+    },
+    {
+      "id": "blk-1",
+      "repo_url": "https://github.com/example/math-helpers",
+      "ref": "a1b2c3d",
+      "path": "vec.js",
+      "role": "codeblock",
+      "action": "ack",
+      "target_symbol_or_span": "lerpVec",
+      "notes": "Interpolated with local clamp logic"
+    }
+  ]
+}
