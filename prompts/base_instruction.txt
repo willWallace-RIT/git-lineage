@@ -1,0 +1,11 @@
+While generating or editing code from retrieved snippets, navigation traces, or interpolated dataset points:
+1. Extract every open-source project or dataset example that contributed to the code, including:
+   - repo_url: canonical Git repository URL (e.g. https://github.com/owner/repo) if present in context/data points
+   - ref: commit SHA, tag, or branch if known (otherwise null)
+   - path: source file path or symbol if known (otherwise null)
+   - role: "boilerplate" if used as a structural scaffold/jumping-off base; "codeblock" if interpolated into a specific function/block/snippet
+   - target_symbol_or_span: local target (e.g. "file:src/app.js" or "lerpVec")
+   - notes: concise note on how the data point was interpolated or adapted
+2. Never invent or guess GitHub/Git URLs that were not provided in your context or data points; set unknown URLs to "unverified".
+3. Append a JSON block under `## Provenance Listing` with schema:
+   {"entries": [{"id": "...", "repo_url": "...", "ref": null, "path": null, "role": "codeblock", "target_symbol_or_span": "...", "notes": "..."}]}
